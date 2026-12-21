@@ -211,7 +211,7 @@ async function addItem(e) {
 }
 
 // ---------- FREE auto-generation (no API key) ----------
-// Dictionary: dictionaryapi.dev | Chinese: MyMemory | Grammar: LanguageTool
+// Dictionary: Wiktionary + Datamuse (IPA) | Chinese: MyMemory | Grammar: LanguageTool
 async function zh(text) {
   if (!text) return "";
   try {
@@ -222,22 +222,31 @@ async function zh(text) {
   } catch { return ""; }
 }
 
+const plain = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.trim();
+
 async function genWord(word) {
+  word = word.trim();
   const out = { ipa: "", zh: await zh(word), meanings: [] };
+  // IPA (Datamuse)
   try {
-    const r = await fetch("https://api.dictionaryapi.dev/v2/entries/en/" + encodeURIComponent(word.toLowerCase()));
+    const r = await fetch("https://api.datamuse.com/words?sp=" + encodeURIComponent(word.toLowerCase()) + "&md=r&ipa=1&max=1");
+    const tag = ((await r.json())[0]?.tags || []).find(t => t.startsWith("ipa_pron:"));
+    if (tag) out.ipa = "/" + tag.slice(9) + "/";
+  } catch {}
+  // Meanings + examples (Wiktionary)
+  try {
+    let r = await fetch("https://en.wiktionary.org/api/rest_v1/page/definition/" + encodeURIComponent(word));
+    if (!r.ok && word !== word.toLowerCase()) r = await fetch("https://en.wiktionary.org/api/rest_v1/page/definition/" + encodeURIComponent(word.toLowerCase()));
     if (r.ok) {
-      const entries = await r.json();
-      out.ipa = entries.map(e => e.phonetic || (e.phonetics || []).find(p => p.text)?.text).find(Boolean) || "";
+      const en = (await r.json()).en || [];
       const picks = [];
-      for (const e of entries) for (const m of e.meanings || []) {
-        const defs = m.definitions || [];
-        const d = defs.find(x => x.example) || defs[0];
-        if (d && picks.length < 2 && !picks.some(p => p.pos === m.partOfSpeech)) picks.push({ pos: m.partOfSpeech, definition: d.definition, example: d.example || "" });
+      for (const e of en) {
+        const defs = (e.definitions || []).filter(d => plain(d.definition));
+        const d = defs.find(x => x.parsedExamples?.length) || defs[0];
+        if (d && picks.length < 2 && !picks.some(p => p.pos === e.partOfSpeech.toLowerCase()))
+          picks.push({ pos: e.partOfSpeech.toLowerCase(), definition: plain(d.definition), example: plain(d.parsedExamples?.[0]?.example) });
       }
-      out.meanings = await Promise.all(picks.map(async p => ({
-        ...p, zh: await zh(p.definition), example_zh: await zh(p.example)
-      })));
+      out.meanings = await Promise.all(picks.map(async p => ({ ...p, zh: await zh(p.definition), example_zh: await zh(p.example) })));
     }
   } catch {}
   return out;
